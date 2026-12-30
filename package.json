@@ -1,0 +1,25 @@
+{
+  "name": "omp-dream",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "omp": {
+    "extensions": ["./extensions/dream/index.ts"]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "bun test ./tests",
+    "check": "bun run typecheck && bun run test"
+  },
+  "devDependencies": {
+    "@oh-my-pi/pi-coding-agent": "19.8.14",
+    "@types/bun": "1.4.4",
+    "typescript": "7.1.2"
+  },
+  "dependencies": {
+    "graphology": "0.26.0",
+    "graphology-layout-forceatlas2": "0.10.1",
+    "sigma": "3.0.2"
+  }
+}
