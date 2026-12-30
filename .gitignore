@@ -1,0 +1,12 @@
+node_modules/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+/.omp/conductor/
+/dreams/
+__pycache__/
+.venv/
+/experiments/transfer/run/
+/experiments/transfer/library/
