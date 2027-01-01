@@ -12,7 +12,7 @@ import { handleDream } from "./commands.ts";
 import type { Gate } from "./contracts.ts";
 import { DreamCoordinator, type RecallObservation } from "./dream.ts";
 import { ingestTurn, skillPathKey, turnEndEntries } from "./ingest.ts";
-import { projectMemory, type ProjectMemory } from "./memory.ts";
+import { openProjectMemory, projectMemory, type ProjectMemory } from "./memory.ts";
 import { dreamStageSignal, watchDreamPermissions, type DreamPermissions } from "./permissions.ts";
 
 const RECALL = "omp-dream-recall";
@@ -126,8 +126,17 @@ export default function dream(pi: ExtensionAPI) {
         const leaf = ctx.sessionManager.getLeafId() ?? undefined;
         if (gate.signal !== previous.signal) active.memoryBoundary = leaf;
         if (dreamStageSignal(gate, "learn") !== dreamStageSignal(previous, "learn")) active.learnBoundary = leaf;
+        if (allowed(gate) && active.project === project) {
+          try {
+            active.project = openProjectMemory(project);
+          } catch (error) {
+            detach();
+            disabledReason = error instanceof Error ? error.message : String(error);
+            return;
+          }
+        }
         manageTimer(active, gate);
-        active.coordinator.setSession(project, gate, { initialize: false, foreignSkillNames });
+        active.coordinator.setSession(active.project, gate, { initialize: false, foreignSkillNames });
       }, AUTHORITY);
       let liveGate = permissions.gate;
       const active: Attachment = {
@@ -135,7 +144,8 @@ export default function dream(pi: ExtensionAPI) {
         preparations: new Map(), timer: undefined, capture: undefined, branchEpoch: 0,
       };
       attachment = active;
-      coordinator.setSession(project, liveGate, { initialize: !switched, switched, foreignSkillNames });
+      if (allowed(liveGate)) active.project = openProjectMemory(project);
+      coordinator.setSession(active.project, liveGate, { initialize: !switched, switched, foreignSkillNames });
       manageTimer(active, liveGate);
     } catch (error) {
       if (epoch !== attempt) return;

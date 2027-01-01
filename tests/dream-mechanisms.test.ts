@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { buildOutputValidator } from "@oh-my-pi/pi-coding-agent/tools/output-schema-validator";
 import type { BatchInput, Entry, Evidence, Inference, Snapshot, Turn } from "../extensions/dream/contracts.ts";
 import { operateMemory, validateMemory, workerMemorySnapshot } from "../extensions/dream/phases.ts";
 
@@ -64,8 +65,8 @@ test("light exposes 20 task records, defers the remainder and does not expose pr
   const first = await operateMemory("light", b, s, (request) => {
     const input = request.input as { tasks: { evidence: { id: string }[] }[] };
     expect(input.tasks).toHaveLength(20);
-    expect(input.tasks[0]?.evidence.map((item) => item.id)).toEqual(["copy"]);
-    return Promise.resolve({ value: { entries: [proposal(["copy"], { kind: "fact", outcome: "observed" })] } });
+    expect(input.tasks[0]?.evidence).toHaveLength(1);
+    return Promise.resolve({ value: { entries: [proposal([input.tasks[0]!.evidence[0]!.id], { kind: "fact", outcome: "observed" })] } });
   });
   const saved = validateMemory("light", b, s, first);
   expect(saved.entries).toMatchObject([{ kind: "candidate", evidence: ["copy"] }]);
@@ -81,6 +82,68 @@ test("light exposes 20 task records, defers the remainder and does not expose pr
   expect(s.entries).toEqual([]);
 });
 
+test("a long tool loop retains the last verification and both ends of its output in model input", async () => {
+  const s = snapshot();
+  const tools = Array.from({ length: 25 }, (_, i) => quote(`tool-${i}`, { time: now - 50 + i, text: `check ${i}` }));
+  tools[24]!.text = "local revision " + ".".repeat(600) + "OMITTED" + ".".repeat(400) + "remote revision";
+  const b = batch(s, [turn("long", ...tools)]);
+  const result = await operateMemory("light", b, s, async request => {
+    const { tasks } = request.input as { tasks: { evidence: { id: string; text: string }[] }[] };
+    const shown = tasks[0]!.evidence;
+    expect(shown).toHaveLength(20);
+    expect(shown[0]?.text).toBe("check 0");
+    const last = shown.at(-1)!;
+    expect(last.text).toBe("local revision " + ".".repeat(51) + "\n\n...[truncated]...\n\n" + ".".repeat(29) + "remote revision");
+    return { value: { entries: [proposal([last.id], { kind: "fact", outcome: "observed" })] } };
+  });
+  expect(validateMemory("light", b, s, result).entries[0]?.evidence).toEqual(["tool-24"]);
+});
+
+test("OMP rejects mixed-task citations before yield but accepts a follow-up in the same task", async () => {
+  const s = snapshot();
+  const b = batch(s, [turn("a", quote("first")), turn("b", quote("other")), turn("c", quote("follow", { taskId: "task-first" }))]);
+  const result = await operateMemory("light", b, s, async request => {
+    const validator = buildOutputValidator(request.schema).validator!;
+    const { tasks } = request.input as { tasks: { evidence: { id: string }[] }[] };
+    const ids = tasks.map(task => task.evidence[0]!.id);
+    const cite = (id: string) => ({ entries: [proposal([ids[0]!, id], { kind: "fact", outcome: "observed" })] });
+    expect(validator.validate(cite(ids[1]!)).success).toBe(false);
+    expect(validator.validate(cite("foreign")).success).toBe(false);
+    const value = cite(ids[2]!);
+    expect(validator.validate(value).success).toBe(true);
+    return { value };
+  });
+  expect(validateMemory("light", b, s, result).entries[0]?.evidence).toEqual(["first", "follow"]);
+  expect(() => validateMemory("light", b, s, { extraction: { entries: [
+    proposal(["first", "other"], { kind: "fact", outcome: "observed" }),
+  ] } })).toThrow(/single task/);
+});
+
+test("reflection yield requires a selected, observed candidate and direct evidence for a lesson", async () => {
+  const s = snapshot(candidate("verified", ["test", "guess"]), candidate("open", ["ask"], { meta: { outcome: "unresolved" } }));
+  const b = batch(s, [], [quote("test"), quote("guess", { source: "assistant" }), quote("ask", { source: "user", text: "Why?" })]);
+  const result = await operateMemory("deep", b, s, async request => {
+    const input = request.input as { prior?: unknown[]; candidates: { id: string; evidenceIds: string[]; candidateKey: string }[] };
+    if (!input.prior) return { value: { operations: input.candidates.map(c => add(c.candidateKey)) } };
+    const validator = buildOutputValidator(request.schema).validator!;
+    const [observed, guess] = input.candidates.find(c => c.id === "verified")!.evidenceIds;
+    const lesson = (candidateKey: string, source: string, extra = {}) => ({
+      reviews: [], changes: [proposal([source], { candidateKey, kind: "lesson", body: "Compare listener addresses.", ...extra })],
+    });
+    expect(validator.validate(lesson("foreign", observed!)).success).toBe(false);
+    expect(validator.validate(lesson("open", observed!)).success).toBe(false);
+    expect(validator.validate(lesson("verified", guess!)).success).toBe(false);
+    expect(validator.validate(lesson("verified", observed!, { check: "Check again" })).success).toBe(false);
+    expect(validator.validate(lesson("verified", observed!, { conditions: "" })).success).toBe(false);
+    const value = lesson("verified", observed!);
+    expect(validator.validate(value).success).toBe(true);
+    return { value };
+  });
+  const saved = validateMemory("deep", b, s, result);
+  expect(saved.entries.find(e => e.kind === "lesson")?.evidence).toEqual(["test"]);
+  expect(saved.entries.find(e => e.id === "open")?.status).toBe("candidate");
+});
+
 test("deep reads the committed light draft and keeps an unconfirmed cause out of fact memory", async () => {
   const s = snapshot();
   const query = quote("question", { source: "user", text: "Why is localhost failing?" });
@@ -94,12 +157,12 @@ test("deep reads the committed light draft and keeps an unconfirmed cause out of
   const calls: Inference[] = [];
   const workerResult = await operateMemory("deep", b, light, (request) => {
     calls.push(request);
-    const input = request.input as { candidates: { id: string; outcome?: string; candidateKey: string }[] };
+    const input = request.input as { candidates: { id: string; outcome?: string; candidateKey: string; evidenceIds: string[] }[] };
     if (calls.length === 1) {
       expect(input.candidates.map((entry) => entry.id)).toEqual(expect.arrayContaining(light.entries.map((entry) => entry.id)));
       const uncertain = input.candidates.find((item) => item.outcome === "unresolved")!;
       return Promise.resolve({ value: { reviews: [], changes: [
-        proposal(["question", "guess"], { kind: "meta", candidateKey: uncertain.id, boundary: "unknown", check: "Check address resolution first." }),
+        proposal(uncertain.evidenceIds, { kind: "meta", candidateKey: uncertain.id, boundary: "unknown", check: "Check address resolution first." }),
       ] } });
     }
     expect(input.candidates).toHaveLength(1);

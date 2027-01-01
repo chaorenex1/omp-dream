@@ -77,7 +77,7 @@ flowchart TD
     S --> A
 ```
 
-浅睡、深睡和反思由同一批 Bun Worker 编排，不是独立常驻进程。所有 Dream 模型请求统一使用 OMP 的 `@memory` 角色，各阶段只切换提示词和输入。Dream 与原记忆后端同时运行，`memory.backend` 为 `off` 时整体停止。`autolearn.enabled` 只决定 Dream 的技能分支，不影响画像或记忆召回。项目与全局图谱分别保存在当前配置档的 `dreams/projects/<id>/graph.json` 和 `dreams/global/graph.json`。
+浅睡、深睡和反思由同一批 Bun Worker 编排，不是独立常驻进程。所有 Dream 模型请求统一使用 OMP 的 `@memory` 角色，各阶段只切换提示词和输入。Dream 与原记忆后端同时运行，`memory.backend` 为 `off` 时整体停止。`autolearn.enabled` 只决定 Dream 的技能分支，不影响画像或记忆召回。项目与全局图谱分别保存在当前配置档的 `dreams/projects/<会话目录名>/graph.json` 和 `dreams/global/graph.json`。
 
 推理沿用设计中的无头调用：
 

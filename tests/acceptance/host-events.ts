@@ -6,7 +6,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isolateDaemonForSmokeTest } from "@oh-my-pi/pi-coding-agent/daemon/client";
 import type { Turn } from "../../extensions/dream/contracts.ts";
-import { commitSnapshot, projectMemory, readSnapshot } from "../../extensions/dream/memory.ts";
+import { commitSnapshot, openProjectMemory, projectMemory, readSnapshot } from "../../extensions/dream/memory.ts";
 
 type Rpc = { type: string; id?: string; command?: string; method?: string; message?: string; success?: boolean; [key: string]: unknown };
 const project = fileURLToPath(new URL("../../", import.meta.url));
@@ -313,7 +313,7 @@ try {
       assert.ok(performance.now() < deadline, `Profile batch did not finish: ${status.message}`);
       await Bun.sleep(100);
     }
-    const scope = await projectMemory(workspace, agent);
+    const scope = openProjectMemory(await projectMemory(workspace, agent));
     const base = await readSnapshot(scope.directory);
     const lesson = {
       id: "fixture-listener", kind: "lesson" as const, status: "active" as const, title: "IPv4 listener address-family comparison",

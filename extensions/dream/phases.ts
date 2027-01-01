@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { array, consolidate, invalid, mergeLinks, object, string, strings, type PreparedCandidate } from "./consolidation.ts";
 import type { BatchInput, Entry, Evidence, Snapshot, WorkerCapabilities } from "./contracts.ts";
+import { truncateToolText } from "./ingest.ts";
 import {
   claimKey, compareId, evidenceIndex, hasObservation, independentKey, normalize, rankCandidates,
   sameConditions, taskOverlap, uniqueEvidence, type EvidenceIndex,
@@ -18,17 +19,47 @@ function stableId(prefix: string, project: string, ...fields: string[]): string 
   return `${prefix}-${createHash("sha256").update(JSON.stringify([project, ...fields])).digest("hex").slice(0, 32)}`;
 }
 
-function textEvidence(record: Evidence, limit: number) {
-  let text = record.text.slice(0, limit);
-  if (/\p{Cs}$/u.test(text)) text = text.slice(0, -1);
-  return { id: record.id, source: record.source, correction: record.correction === true, taskId: record.taskId, text };
+// Short, task-scoped citations exist only for one model request. The host always validates original IDs.
+class Citations {
+  private readonly tasks = new Map<string, string>();
+  private readonly labels = new Map<string, string>();
+  private readonly originals = new Map<string, string>();
+
+  describe(records: Evidence[]) {
+    const limit = Math.min(OBSERVATION_TEXT_LIMIT, Math.floor(TASK_TEXT_LIMIT / records.length));
+    return records.map(record => {
+      const taskId = this.tasks.get(record.taskId) ?? `t${this.tasks.size + 1}`;
+      this.tasks.set(record.taskId, taskId);
+      let id = this.labels.get(record.id);
+      if (!id) {
+        id = `${taskId}-e${this.labels.size + 1}`;
+        this.labels.set(record.id, id);
+        this.originals.set(id, record.id);
+      }
+      const text = record.source === "tool" || record.source === "snapshot"
+        ? truncateToolText(record.text, limit) : record.text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
+      return { id, source: record.source, taskId, correction: record.correction === true, text,
+        observed: hasObservation([record], false), exception: hasObservation([record], true) };
+    });
+  }
+
+  restore(value: unknown, field: "entries" | "changes") {
+    const result = object(value, field === "entries" ? ["entries"] : ["changes", "reviews"]);
+    const rows = array(result[field]).map(row => {
+      if (!row || typeof row !== "object" || Array.isArray(row) || !("evidenceIds" in row)) invalid("missing evidence IDs");
+      const evidenceIds = strings(row.evidenceIds, EVIDENCE_LIMIT, TEXT_LIMIT.id, 1).map(id =>
+        this.originals.get(id) ?? invalid("out-of-scope evidence label"));
+      return { ...row, evidenceIds };
+    });
+    return { ...result, [field]: rows };
+  }
 }
 
 function describe(entry: Entry) {
   return {
     id: entry.id, kind: entry.kind, status: entry.status, title: entry.title, body: entry.body,
     conditions: entry.conditions, tags: entry.tags, specialCase: entry.meta?.specialCase === true,
-    outcome: entry.meta?.outcome, evidenceIds: entry.evidence,
+    outcome: entry.meta?.outcome,
   };
 }
 
@@ -86,15 +117,15 @@ function prepareLight(batch: BatchInput, snapshot: Snapshot, evidence: EvidenceI
       const key = independentKey(item);
       if (seen.has(key)) continue;
       seen.add(key);
-      offered.set(item.id, item);
       material.push(item);
-      if (material.length >= EVIDENCE_LIMIT) break;
     }
-    if (material.length && material.some((item) => item.source !== "assistant")) {
-      const limit = Math.min(OBSERVATION_TEXT_LIMIT, Math.floor(TASK_TEXT_LIMIT / material.length));
-      rows.push({ turnId: turn.id, incomplete: turn.incomplete === true, evidence: material.map((item) => textEvidence(item, limit)) });
+    if (material.length > EVIDENCE_LIMIT) {
+      material.splice(Math.floor(EVIDENCE_LIMIT * 0.6), material.length - EVIDENCE_LIMIT);
+    }
+    if (material.some(item => item.source !== "assistant")) {
+      for (const item of material) offered.set(item.id, item);
+      rows.push({ turnId: turn.id, incomplete: turn.incomplete === true, evidence: material });
     } else {
-      for (const item of material) offered.delete(item.id);
       skipped.push(turn.id);
     }
   }
@@ -574,22 +605,23 @@ function observations(entry: Entry, evidence: EvidenceIndex): Evidence[] {
 
 export async function operateMemory(stage: MemoryStage, batch: BatchInput, snapshot: Snapshot, call: WorkerCapabilities["model"]): Promise<unknown> {
   const evidence = evidenceIndex(snapshot.meta.records ? { ...batch, data: { ...batch.data, evidence: snapshot.meta.records } } : batch);
+  const citations = new Citations();
   if (stage === "light") {
     const work = prepareLight(batch, snapshot, evidence);
-    const extraction = work.rows.length ? (await call(lightRequest({ projectId: batch.projectId, tasks: work.rows }))).value : null;
+    const tasks = work.rows.map(row => ({ ...row, evidence: citations.describe(row.evidence) }));
+    const extraction = tasks.length
+      ? citations.restore((await call(lightRequest({ projectId: batch.projectId, tasks }))).value, "entries") : null;
     applyLight(batch, snapshot, evidence, extraction, work);
     return { extraction };
   }
   const work = prepareDeep(batch, snapshot, evidence);
-  const reflection = work.selected.length ? (await call(reflectionRequest({
-    projectId: batch.projectId,
-    candidates: work.selected.map((entry) => {
-      const records = observations(entry, evidence);
-      const limit = Math.min(OBSERVATION_TEXT_LIMIT, Math.floor(TASK_TEXT_LIMIT / records.length));
-      return { ...describe(entry), kind: targetKind(entry), observations: records.map((item) => textEvidence(item, limit)) };
-    }),
-    prior: [...work.prior.values()].map(describe),
-  }))).value : null;
+  const candidates = work.selected.map(entry => {
+    const items = citations.describe(observations(entry, evidence));
+    return { ...describe(entry), kind: targetKind(entry), observations: items, evidenceIds: items.map(item => item.id) };
+  });
+  const reflection = candidates.length ? citations.restore((await call(reflectionRequest({
+    projectId: batch.projectId, candidates, prior: [...work.prior.values()].map(describe),
+  }))).value, "changes") : null;
   const reflected = applyReflection(batch, snapshot, evidence, reflection, work);
   const consolidation = reflected.decisions.length ? (await call(consolidationRequest({
     projectId: batch.projectId,

@@ -93,7 +93,7 @@ test("a fork can add a new result, but copied raw events and repeated results do
   const root = [
     user("u", null, "Run the tests."),
     answer("call", "u", [call("c", "bash", { command: "bun test" })], "toolUse"),
-    result("r", "call", "c", "bash", "1 pass\n0 fail\nDO_NOT_KEEP_OUTPUT"),
+    result("r", "call", "c", "bash", "1 pass\n0 fail\nSuite complete"),
     result("r-duplicate", "r", "c", "bash", "1 pass"),
   ];
   await ingestTurn(directory, [...root, answer("a", "r-duplicate", "Tests ran.")], options);
@@ -103,7 +103,7 @@ test("a fork can add a new result, but copied raw events and repeated results do
   const observations = stored.flatMap(turn => turn.evidence.filter(e => e.source === "tool"));
   expect(new Set(observations.map(e => e.executionId)).size).toBe(1);
   expect(new Set(observations.map(e => e.id)).size).toBe(1);
-  expect(observations[0]?.text).toBe("Observed tests exit code 0: 1 pass; 0 fail");
+  expect(observations[0]?.text).toBe("Observed bash exit code 0: 1 pass\n0 fail\nSuite complete");
   expect(new Set(stored.map(turn => turn.evidence[0]?.taskId)).size).toBe(1);
 });
 
@@ -241,7 +241,7 @@ test("only a direct scope grant can mark a lesson shareable", async () => {
   expect(denied?.evidence[0]?.shareable).toBeUndefined();
 });
 
-test("primary observations require a matching executed call and carry only bounded diagnostics", async () => {
+test("matched tool results preserve actual output, not just recognized diagnostic codes", async () => {
   const branch = [
     user("u", null, "Diagnose the preview listener."),
     answer("c", "u", [
@@ -252,8 +252,8 @@ test("primary observations require a matching executed call and carry only bound
       call("secret", "read", { path: ".env" }),
       call("echo", "bash", { command: "echo '0 fail'" }),
     ], "toolUse"),
-    result("test", "c", "test", "bash", "2 fail\nCALL_OUTPUT_PRIVATE", { exitCode: 1 }, true),
-    result("net", "test", "network", "bash", "ECONNREFUSED\nCALL_TOOL_PRIVATE", { exitCode: 7 }, true),
+    result("test", "c", "test", "bash", "2 fail\nListener closed", { exitCode: 1 }, true),
+    result("net", "test", "network", "bash", "ECONNREFUSED\nAuthorization: Bearer CALL_TOOL_PRIVATE", { exitCode: 7 }, true),
     result("timed", "net", "wait", "bash", "0 fail", { timedOut: true }, true),
     result("cfg", "timed", "read", "read", "1|port: 3333\n2|api_key: CALL_CONFIG_PRIVATE", { resolvedPath: "/tmp/config.yaml" }),
     result("sec", "cfg", "secret", "read", "port: 4444", { resolvedPath: "/tmp/.env" }),
@@ -264,9 +264,38 @@ test("primary observations require a matching executed call and carry only bound
   const stored = await ingestTurn(directory, branch, options);
   expect(stored?.incomplete).toBe(true);
   expect(stored?.evidence.filter(e => e.source === "tool" || e.source === "snapshot").map(e => [e.eventId, e.text])).toEqual([
-    ["test", "Observed tests exit code 1: 2 fail"], ["net", "Observed network check exit code 7: ECONNREFUSED"], ["cfg", "Configuration snapshot: port=3333"],
+    ["test", "Observed bash exit code 1: 2 fail\nListener closed"], ["net", "Observed bash exit code 7: ECONNREFUSED\nAuthorization: [redacted]"],
+    ["cfg", "Configuration snapshot: port=3333"], ["echo", "Observed bash exit code 0: 0 fail"],
   ]);
   expect(JSON.stringify(await readTurns(directory))).not.toContain("CALL_");
+});
+
+test("Git evidence survives both truncation boundaries; oversized, empty and private tools stay out", async () => {
+  const revision = "71f6f00930093355b603f7e09972f4fd1c5d2c04";
+  const output = `local ${revision}\n${".".repeat(1600)}DROP_MIDDLE${".".repeat(800)}\nremote ${revision}`;
+  const turn = await ingestTurn(directory, [
+    user("u", null, "Verify the remote branch."),
+    answer("c", "u", [
+      call("git", "bash", { command: "git ls-remote origin" }), call("limit", "eval", {}),
+      call("over", "bash", { command: "git log" }), call("empty", "eval", {}),
+      call("private", "grep", { path: "memory://root" }), call("hits", "grep", { path: "src" }),
+    ], "toolUse"),
+    result("git", "c", "git", "bash", output),
+    result("limit", "git", "limit", "eval", "first".padEnd(31996, " ") + "last"),
+    result("over", "limit", "over", "bash", "DROP_BIG".padEnd(32001, " ")),
+    result("empty", "over", "empty", "eval", ""),
+    result("private", "empty", "private", "grep", "DROP_MEMORY"),
+    result("hits", "private", "hits", "grep", "listener: port changed"),
+    answer("a", "hits", "Done."),
+  ], options);
+  expect(turn?.evidence.map(e => e.eventId)).toEqual(["u", "git", "limit", "hits", "a"]);
+  const tools = learningTurn(turn!)!.evidence.filter(e => e.source === "tool");
+  expect(tools[0]?.text).toContain(`local ${revision}`);
+  expect(tools[0]?.text.endsWith(`remote ${revision}`)).toBeTrue();
+  expect(tools[1]?.text).toContain("first");
+  expect(tools[1]?.text.endsWith("last")).toBeTrue();
+  expect(JSON.stringify(await readTurns(directory))).not.toContain("DROP_");
+  expect(turn?.meta?.recallCost).toBeUndefined();
 });
 
 test("skill attribution records observed prompt/read events, not private contents or a guessed live version", async () => {
@@ -302,7 +331,7 @@ test("a terminal notification can have a trailing tool result but does not turn 
   const stored = await ingestTurn(directory, branch, options);
   expect(stored?.incomplete).toBeTrue();
   expect(stored?.assistantId).toBe("a");
-  expect(stored?.evidence[1]?.text).toBe("Observed tests exit code 1: 1 fail");
+  expect(stored?.evidence[1]?.text).toBe("Observed bash exit code 1: 1 fail");
   expect(await ingestTurn(directory, [...branch, answer("later", "r", "No new user input.")], options)).toBeNull();
 });
 

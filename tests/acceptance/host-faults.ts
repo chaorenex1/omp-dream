@@ -72,7 +72,7 @@ const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) 
   const content = messages.map(({ content }) => typeof content === "string" ? content :
     (content ?? []).filter(block => block.type === "text").map(block => block.text).join("\n")).join("\n");
   const light = model === "memory" && content.includes("Stage short-term candidates");
-  const evidence = /"id"\s*:\s*"(e-[a-f0-9]{64})"\s*,\s*"source"\s*:\s*"user"/.exec(content)?.[1];
+  const evidence = /"id"\s*:\s*"([^"]+)"\s*,\s*"source"\s*:\s*"user"/.exec(content)?.[1];
   const call = { model, body, light, evidence };
   calls.push(call);
   const base = { id: `chatcmpl-host-fault-${calls.length}`, model, created: 1, object: "chat.completion.chunk" };

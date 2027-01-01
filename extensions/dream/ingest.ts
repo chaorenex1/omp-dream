@@ -1,4 +1,5 @@
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent";
+import { redactMemorySecrets } from "@oh-my-pi/pi-coding-agent/memory-backend/redact";
 import { createHash, randomUUID } from "node:crypto";
 import { linkSync } from "node:fs";
 import { access, mkdir, open, readdir, readFile, unlink } from "node:fs/promises";
@@ -34,6 +35,7 @@ interface SkillRead {
 
 const REDACTED = "[redacted]";
 const MAX_TEXT = 1200;
+const OMP_TOOL_RESULT_LIMIT = 32_000;
 const INBOX_FILE = /^[a-f0-9]{64}\.json$/;
 const NO_MEMORY = /\b(?:do not|don['’]t|never)\s+(?:remember|memorize|learn from)\b|\b(?:do not|don['’]t|never)\s+(?:store|retain|record|save)\s+(?:any of\s+)?(?:this|that|these|it|my|the following|the (?:conversation|details|credentials))\b|\boff the record\b|(?:不要|别|不得|请勿)(?:记录|记住|记忆|记|学习|保存|保留)(?:这|此|以下|我的)/iu;
 const SENSITIVE_CONTEXT = /\b(?:confidential|private context|internal[- ]only|for my eyes only)\b|(?:私密|保密|机密)/iu;
@@ -208,33 +210,52 @@ function skillRead(entry: SessionEntry, result: ToolResult, call: Call): SkillRe
 }
 
 const INCOMPLETE_TEXT = /^\s*(?:\[(?:aborted|cancelled|canceled|timed out|timeout|missing exit status|output incomplete)|operation (?:aborted|cancelled|canceled)|tool execution (?:aborted|denied|cancelled)|(?:permission|approval|user) (?:denied|rejected)|not approved)/im;
-const DIAGNOSTIC = /\b(?:ECONNREFUSED|ETIMEDOUT|EADDRINUSE|ENOTFOUND|EHOSTUNREACH|ERR_CONNECTION_REFUSED|TS\d{4}|HTTP\s+[1-5]\d\d|\d{1,6}\s+(?:tests?\s+)?(?:pass(?:ed)?|fail(?:ed)?|skipped)|(?:test result|assertion)[: ]+(?:ok|FAILED))\b/gi;
+const PRIVATE_PATH = /(?:^|[\\/])(?:\.[^\\/]+|skills|managed-skills|SKILL\.md|secrets?|private|dreams|memories|sessions|credentials?)(?:[\\/]|$)|\.(?:pem|key|pfx|p12)$/i;
+const TEST_COMMAND = /^(?:(?:bun|npm|pnpm|yarn)(?:\s+run)?\s+test\b|pytest\b|cargo\s+test\b|go\s+test\b)/i;
 
-function observeResult(result: ToolResult, call: Call): { source: "tool" | "snapshot"; text: string } | undefined {
+// Match OMP memory's head/tail split without cutting a UTF-16 surrogate pair.
+export function truncateToolText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const head = Math.floor(limit * 0.6);
+  const tail = text.length - (limit - head);
+  const start = text.slice(0, head).replace(/[\uD800-\uDBFF]$/, "");
+  const end = text.slice(tail).replace(/^[\uDC00-\uDFFF]/, "");
+  return `${start}\n\n...[truncated]...\n\n${end}`;
+}
+
+function observeResult(result: ToolResult, call: Call, body: string): { source: "tool" | "snapshot"; text: string } | undefined {
   const details = object(result.details);
-  if (details?.timedOut || details?.cancelled || details?.aborted || details?.outputIncomplete || details?.backgroundJobs) return;
-  const body = messageText(result.content);
-  if (INCOMPLETE_TEXT.test(body)) return;
-  if (result.toolName === "read") {
+  if (body.length > OMP_TOOL_RESULT_LIMIT || details?.backgroundJobs || !body.trim()) return;
+  const name = result.toolName;
+  if (name === "read") {
     const path = readPath(details);
     if (!path || result.isError || details?.summary || details?.truncation || details?.isDirectory ||
-      /(?:^|[\\/])(?:\.[^\\/]*|skills|managed-skills|secrets?|private|dreams|memories)(?:[\\/]|$)/i.test(path) ||
-      !/\.(?:jsonc?|ya?ml|toml|ini|conf)$/i.test(path)) return;
+      PRIVATE_PATH.test(path) || object(object(details?.meta)?.source)?.type === "internal") return;
+    if (!/\.(?:jsonc?|ya?ml|toml|ini|conf)$/i.test(path)) {
+      // Don't turn source files or skill bodies into execution evidence.
+      if (!/\.(?:log|txt|md)$/i.test(path)) return;
+      return toolExcerpt("snapshot", "Read", body);
+    }
     const fields = body.matchAll(/^\s*(?:\d+[:-]\S*?\||\d+[|:])?\s*["']?(version|(?:listen|server)[_-]?port|port|(?:listen|bind)[_-]?address|ipv6|address[_-]?family)["']?\s*[:=]\s*["']?(\d{1,5}(?:\.\d{1,5}){0,3}|::1|::|localhost|IPv[46]|true|false)["']?\s*[,;]?\s*$/gim);
     const observations = [...new Set(Array.from(fields, match => `${match[1]}=${match[2]}`))].slice(0, 8);
     return observations.length ? { source: "snapshot", text: `Configuration snapshot: ${observations.join(", ")}` } : undefined;
   }
-  if (!["bash", "eval", "test"].includes(result.toolName)) return;
-  const command = typeof call.args.command === "string" ? call.args.command.trim() : "";
-  const operation = /^(?:(?:bun|npm|pnpm|yarn)(?:\s+run)?\s+test\b|pytest\b|cargo\s+test\b|go\s+test\b)/i.test(command) ? "tests"
-    : /^(?:curl|ping|dig|netstat|nslookup|Test-NetConnection)\b/i.test(command) ? "network check"
-    : /^(?:(?:bunx|npx)\s+)?(?:tsc|eslint|ruff)\b/i.test(command) ? "static check" : undefined;
-  if (result.toolName === "bash" && !operation) return;
-  const diagnostics = [...new Set(redact(body).match(DIAGNOSTIC) ?? [])].slice(0, 8);
-  const code = Number.isSafeInteger(details?.exitCode) ? details?.exitCode as number : result.toolName === "bash" && !result.isError ? 0 : undefined;
-  if (code === undefined && !diagnostics.length) return;
-  const state = code === undefined ? result.isError ? "result (error)" : "result" : `exit code ${code}`;
-  return { source: "tool", text: `Observed ${operation ?? result.toolName} ${state}${diagnostics.length ? `: ${diagnostics.join("; ")}` : ""}` };
+  if (name === "grep") {
+    const path = typeof call.args.path === "string" ? call.args.path : "";
+    if (result.isError || path.includes("://") || path.split(";").some(p => PRIVATE_PATH.test(p))) return;
+    return toolExcerpt("snapshot", "Grep", body);
+  }
+  if (name !== "bash" && name !== "eval" && name !== "test") return;
+  const code = details?.exitCode;
+  const state = Number.isSafeInteger(code) ? `exit code ${code}` : result.isError ? "error" : name === "bash" ? "exit code 0" : "result";
+  return toolExcerpt("tool", `Observed ${name} ${state}`, body);
+}
+
+function toolExcerpt(source: "tool" | "snapshot", label: string, body: string) {
+  if (SENSITIVE_CONTEXT.test(body) || NO_MEMORY.test(body) || body.includes("\0")) return;
+  const clean = redact(redactMemorySecrets(body)).replaceAll("[REDACTED]", REDACTED).trim();
+  if (!clean) return;
+  return { source, text: truncateToolText(`${label}: ${clean}`, MAX_TEXT) };
 }
 
 function turnReceipt(directory: string, user: SessionEntry, assistant: SessionEntry): string {
@@ -390,14 +411,17 @@ export async function ingestTurn(directory: string, branch: readonly SessionEntr
     const call = calls.get(result.toolCallId);
     if (!call || call.name !== result.toolName || outcomes.has(call.executionId) || result.prunedAt || result.compactedAt ||
       result.collapsedAt || result.collapsedStub || result.useless || result.noop) continue;
-    if (INCOMPLETE_TEXT.test(messageText(result.content)) || object(result.details)?.timedOut || object(result.details)?.outputIncomplete) continue;
+    const body = messageText(result.content);
+    const details = object(result.details);
+    if (INCOMPLETE_TEXT.test(body) || details?.timedOut || details?.outputIncomplete || details?.cancelled || details?.aborted) continue;
     outcomes.add(call.executionId);
     if (learn) {
       const read = skillRead(entry, result, call);
       if (read) skillReads.push(read);
     }
-    const observed = observeResult(result, call);
-    if (observed?.text.startsWith("Observed tests exit code 0") && !result.isError && typeof call.args.command === "string") {
+    const observed = observeResult(result, call, body);
+    if (result.toolName === "bash" && !result.isError && !details?.backgroundJobs && (details?.exitCode ?? 0) === 0 &&
+      typeof call.args.command === "string" && TEST_COMMAND.test(call.args.command.trim())) {
       checks.add(digest(call.args.command.trim()));
     }
     if (observed) turn.evidence.push({ ...makeEvidence(entry, taskId, opts.now, observed.source, observed.text), executionId: call.executionId });

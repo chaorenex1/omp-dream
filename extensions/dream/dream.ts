@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { HALF_HOUR, type BatchInput, type Entry, type Gate, type PythonStep, type Snapshot, type Stage, type Turn } from "./contracts.ts";
 import { atomicWrite, readJson, withLock } from "./disk.ts";
@@ -532,7 +532,7 @@ export class DreamCoordinator {
     this.attached(session);
     const recent = turns.at(-1)?.time;
     return [
-      `Dream 已启用 · 项目 ${project.id.slice(0, 12)} · 自动学习${gate.learn ? "开启" : "关闭"}`,
+      `Dream 已启用 · 项目 ${basename(project.directory)} · 自动学习${gate.learn ? "开启" : "关闭"}`,
       `版本：${status.version ?? "未发布"} · 收件箱：${status.inboxFiles} · 候选：${version.entries.filter(entry => entry.status === "candidate" && entry.kind === "candidate").length}`,
       `最近轮末：${recent === undefined ? "无" : new Date(recent).toISOString()}`,
       `阶段消费：${Object.entries(version.consumed).map(([stage, ids]) => `${stage}=${ids.length}`).join(" · ") || "无"}`,

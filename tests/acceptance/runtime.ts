@@ -13,9 +13,9 @@ const script = 'export default function transform(text) {\n  if (!text.trim()) t
 
 async function weekly(workspace: string, profile: string, gate: Gate, venv: string) {
   const { DreamCoordinator } = await import("../../extensions/dream/dream.ts");
-  const { projectMemory, readSnapshot, commitSnapshot } = await import("../../extensions/dream/memory.ts");
+  const { openProjectMemory, projectMemory, readSnapshot, commitSnapshot } = await import("../../extensions/dream/memory.ts");
   const { WEEK } = await import("../../extensions/dream/contracts.ts");
-  const project = await projectMemory(workspace, profile);
+  const project = openProjectMemory(await projectMemory(workspace, profile));
   const runtime = join(profile, "dreams", "runtime", "python");
   const version = "00000000-0000-0000-0000-000000000003";
   await cp(venv, join(runtime, "envs", version), { recursive: true });

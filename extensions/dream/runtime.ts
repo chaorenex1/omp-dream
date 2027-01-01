@@ -127,6 +127,21 @@ async function processResult<T>(command: string[], cwd: string, env: Record<stri
   }
 }
 
+async function removeCallDirectory(directory: string) {
+  // On Windows the process exit notification can precede release of the child's working directory.
+  const until = performance.now() + 2_000;
+  for (;;) {
+    try {
+      await rm(directory, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== "win32" || code !== "EBUSY" || performance.now() >= until) throw error;
+      await Bun.sleep(50);
+    }
+  }
+}
+
 function deadline(signals: AbortSignal[], milliseconds: number, label: string): AbortSignal {
   const timer = AbortSignal.timeout(milliseconds);
   const timeout = new AbortController();
@@ -347,7 +362,7 @@ export class DreamRuntime {
         return request.identity ? events(child.stdout) : text(child.stdout);
       });
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await removeCallDirectory(directory);
     }
     signal.throwIfAborted();
     assertDreamExecution(gate, stage).throwIfAborted();
@@ -430,15 +445,15 @@ export class DreamRuntime {
         return final;
       });
       if (!result) throw new Error("Python 未返回有效的结构化结果。");
-      await rm(directory, { recursive: true, force: true });
       signal.throwIfAborted();
       assertDreamExecution(gate, "learn").throwIfAborted();
       this.computationError = undefined;
       return result.value;
     } catch (error) {
       this.computationError = `计算失败：${error instanceof Error ? error.message : "未知错误"}；环境损坏时请运行 /dream reinstall`;
-      await rm(directory, { recursive: true, force: true });
       throw error;
+    } finally {
+      await removeCallDirectory(directory);
     }
   }
 }

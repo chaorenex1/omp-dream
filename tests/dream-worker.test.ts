@@ -34,10 +34,10 @@ test("Bun worker hands deep the acknowledged light candidates and publishes one 
   const calls: string[] = [];
   await runWorker(batch, {
     model: async ({ input }) => {
-      const work = input as { tasks?: unknown[]; candidates?: { id: string; candidateKey: string }[] };
+      const work = input as { tasks?: { evidence: { id: string }[] }[]; candidates?: { id: string; candidateKey: string }[] };
       if (work.tasks) {
         calls.push("extract");
-        return { value: extraction };
+        return { value: { entries: [{ ...extraction.entries[0], evidenceIds: [work.tasks[0]!.evidence[0]!.id] }] } };
       }
       expect(current.version).toBe("version-light");
       const candidate = work.candidates?.[0];
@@ -86,7 +86,11 @@ test("failure at main's commit seam aborts the batch and never dispatches deep",
   const controller = new AbortController();
   const calls: string[] = [];
   await expect(runWorker(fixture(), {
-    model: async () => { calls.push("model"); return { value: extraction }; },
+    model: async ({ input }) => {
+      calls.push("model");
+      const { tasks } = input as { tasks: { evidence: { id: string }[] }[] };
+      return { value: { entries: [{ ...extraction.entries[0], evidenceIds: [tasks[0]!.evidence[0]!.id] }] } };
+    },
     python: unavailablePython,
     propose: async ({ stage }) => { calls.push(stage); throw new Error("base version changed"); },
   }, controller.signal, reason => controller.abort(reason))).rejects.toThrow("base version changed");

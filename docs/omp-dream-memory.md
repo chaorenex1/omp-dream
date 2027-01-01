@@ -267,7 +267,7 @@ dreams/
       PROFILE.md      全局偏好；同版还包含全局通用经验和 state.json
     graph.json        全局索引，不含项目节点
     graph.html        按需生成的全局只读视图
-  projects/<id>/
+  projects/<会话目录名>/
     inbox/            按会话分开的脱敏增量记录
     CURRENT             当前生效的版本号
     versions/<versionId>/
@@ -284,7 +284,7 @@ dreams/
     graph.html        按需生成的只读视图
 ```
 
-数据根目录为 `getAgentDir()/dreams/`，不在业务仓库内。项目 `<id>` 沿用 `extensions/dream/memory.ts` 的 `projectMemory()`：取 `realpath(cwd)` 的 UTF-8 字节，计算 SHA-256 小写十六进制摘要。同名目录不合并，指向同一目录的链接共用身份。全局指当前 OMP 配置档，不指整台机器。两区独立维护 `CURRENT` 和版本，跨项目召回仅用已批准且去掉私有上下文的全局条目。
+数据根目录为 `getAgentDir()/dreams/`，不在业务仓库内。项目目录用 OMP 的 `sessionDirForCwd(realpath(cwd), projects)` 命名，例如 `-projects-minir-memory`。内部项目 ID 仍取真实路径的 SHA-256，保存在 `.project-id` 中；不同项目目录编码重名时追加数字后缀，指向同一目录的链接共用身份。启用时整目录迁移旧哈希库，新旧库并存则停止并报告，不自动合并。全局指当前 OMP 配置档，不指整台机器。两区独立维护 `CURRENT` 和版本，跨项目召回仅用已批准且去掉私有上下文的全局条目。
 
 ### 一条记忆只写一次
 
@@ -352,7 +352,7 @@ flowchart LR
 
 | 范围 | 可重建索引 | 只读快照 |
 |---|---|---|
-| 当前项目 | `dreams/projects/<id>/graph.json` | `dreams/projects/<id>/graph.html` |
+| 当前项目 | `dreams/projects/<会话目录名>/graph.json` | `dreams/projects/<会话目录名>/graph.html` |
 | 当前配置档全局 | `dreams/global/graph.json` | `dreams/global/graph.html` |
 
 每个范围的 `CURRENT` 指向 `versions/<versionId>/`，该版 Markdown 中的条目和关系才是图数据源。`graph.json` 在版本目录外，保存索引格式版本、作用域、来源版本、节点和边。提交或回滚后按范围重建，发布索引前重查 `CURRENT`，过期结果丢弃。索引缺失、损坏或版本不符时不读旧边，先按正文检索。
@@ -430,7 +430,7 @@ OMP 19.8.14 中，记忆面板的后端选择是 `memory.backend`，不是旧的
 
 各阶段分别记录进度，避免小憩把深睡的材料标成已完成。OMP 关闭时不运行，重新启动后只补一次到期任务。无新增材料和待办时只做本地到期检查，不启动 Worker 或模型。首版建议浅睡、深睡反思与泛化、深睡巩固各自每批最多调用一次模型，每次最多输入 20 条短记录。无须反思或没有合格候选时跳过对应调用，超额材料延后。技能提炼的模型调用单独计入本批成本。召回最多 6 条、约 1,500 Token，按先达到的限制截断。以上是初始预算，不是实测结论。
 
-**七日边界。** `dreams/projects/<id>/evolution/state.json` 记录首次轮末时间、`nextReviewAt`、本期截止点、已处理的轮次和候选 ID。以 UTC 时间戳计算 168 小时，采用左闭右开区间；恰在截止点结束的轮次进入下期。到期前已登记但尚未提炼成功的轮次保留待办，在下次整理补入，不丢弃。离线跨过多期只补一次，合并到最近已到的边界；完成后从该边界再加 7 天，不从实际完成时间漂移。无材料记空期，不调用模型；中断保持原截止点，按已提交记录续做。跨窗口用同一项目运行锁和期次 ID 去重，共享技能发布另取配置档锁。
+**七日边界。** `dreams/projects/<会话目录名>/evolution/state.json` 记录首次轮末时间、`nextReviewAt`、本期截止点、已处理的轮次和候选 ID。以 UTC 时间戳计算 168 小时，采用左闭右开区间；恰在截止点结束的轮次进入下期。到期前已登记但尚未提炼成功的轮次保留待办，在下次整理补入，不丢弃。离线跨过多期只补一次，合并到最近已到的边界；完成后从该边界再加 7 天，不从实际完成时间漂移。无材料记空期，不调用模型；中断保持原截止点，按已提交记录续做。跨窗口用同一项目运行锁和期次 ID 去重，共享技能发布另取配置档锁。
 
 ### DSPy + GEPA：加载时安装，Bun Worker 在提炼阶段调用
 

@@ -3,11 +3,12 @@ import { rejects } from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { sessionDirForCwd } from "@oh-my-pi/pi-coding-agent/session/session-paths";
 import type { Entry } from "../extensions/dream/contracts.ts";
 import { atomicWrite, readJson, withLock } from "../extensions/dream/disk.ts";
 import {
-  commitSnapshot, forgetProfile, projectMemory, readProfileRevocations, readSnapshot, readStatus, undoBatch,
+  commitSnapshot, forgetProfile, openProjectMemory, projectMemory, readProfileRevocations, readSnapshot, readStatus, undoBatch,
 } from "../extensions/dream/memory.ts";
 
 let root: string;
@@ -26,13 +27,56 @@ test("查询未启用的项目不创建配置或记忆目录", async () => {
   expect(await readdir(root)).toEqual([]);
 });
 
+test("启用时将旧哈希库整体移到 OMP 会话同名目录，重复打开保留版本和收件箱", async () => {
+  const profile = join(root, "profile");
+  const workspace = join(root, "projects", "minir-memory");
+  await mkdir(workspace, { recursive: true });
+  const project = await projectMemory(workspace, profile);
+  const legacy = join(profile, "dreams", "projects", project.id);
+  const prior = await commitSnapshot(legacy, null, "prior", "light", await readSnapshot(legacy), () => {});
+  await atomicWrite(join(legacy, "inbox", "pending.json"), "pending");
+  await atomicWrite(join(legacy, "evolution", "state.json"), "prior state");
+  expect(await projectMemory(workspace, profile)).toEqual(project);
+  expect(existsSync(legacy)).toBeTrue();
+  const opened = openProjectMemory(project);
+  expect(basename(opened.directory)).toBe(basename(sessionDirForCwd(workspace)));
+  expect(basename(opened.directory)).toEndWith("-projects-minir-memory");
+  expect(existsSync(legacy)).toBeFalse();
+  expect(openProjectMemory(await projectMemory(workspace, profile))).toEqual(opened);
+  expect(await readSnapshot(opened.directory)).toEqual(prior);
+  expect(await readStatus(opened)).toEqual({ version: prior.version, inboxFiles: 1 });
+  expect(await readFile(join(opened.directory, "evolution", "state.json"), "utf8")).toBe("prior state");
+  await atomicWrite(join(legacy, "CURRENT"), "late-write");
+  expect(() => openProjectMemory(project)).toThrow(/同时存在/);
+  expect(await readFile(join(legacy, "CURRENT"), "utf8")).toBe("late-write");
+  expect(await readSnapshot(opened.directory)).toEqual(prior);
+});
+
+test("OMP 路径扁平化重名时分开迁移，重开顺序不影响归属", async () => {
+  const profile = join(root, "profile");
+  const resolve = async (path: string) => {
+    await mkdir(path, { recursive: true });
+    return projectMemory(path, profile);
+  };
+  const a = await resolve(join(root, "a-b"));
+  const b = await resolve(join(root, "a", "b"));
+  expect(a.directory).toBe(b.directory);
+  const first = openProjectMemory(a);
+  await atomicWrite(join(first.directory, "CURRENT"), "one");
+  await atomicWrite(join(dirname(b.directory), b.id, "CURRENT"), "two");
+  const second = openProjectMemory(b);
+  expect(second.directory).not.toBe(first.directory);
+  expect((await readStatus(openProjectMemory(b))).version).toBe("two");
+  expect((await readStatus(openProjectMemory(a))).version).toBe("one");
+});
+
 test("同名项目及不同配置档不会读到彼此的版本和收件箱", async () => {
   const first = join(root, "a", "demo");
   const second = join(root, "b", "demo");
   await mkdir(first, { recursive: true });
   await mkdir(second, { recursive: true });
   const profile = join(root, "profile");
-  const project = await projectMemory(first, profile);
+  const project = openProjectMemory(await projectMemory(first, profile));
   const inbox = join(project.directory, "inbox");
   await mkdir(join(inbox, "nested"), { recursive: true });
   await writeFile(join(inbox, "s1.jsonl"), "");
@@ -40,7 +84,7 @@ test("同名项目及不同配置档不会读到彼此的版本和收件箱", as
 
   const alias = join(root, "alias");
   await symlink(first, alias, process.platform === "win32" ? "junction" : "dir");
-  expect(await readStatus(await projectMemory(alias, profile))).toEqual({ version: "run-1", inboxFiles: 1 });
+  expect(await readStatus(openProjectMemory(await projectMemory(alias, profile)))).toEqual({ version: "run-1", inboxFiles: 1 });
   const empty = { version: null, inboxFiles: 0 };
   expect(await readStatus(await projectMemory(second, profile))).toEqual(empty);
   expect(await readStatus(await projectMemory(first, join(root, "other")))).toEqual(empty);

@@ -48,7 +48,7 @@ const server = Bun.serve({
         }] };
       }
     } else if (content.includes("Stage short-term candidates")) {
-      const id = /"id"\s*:\s*"(e-[a-f0-9]{64})"\s*,\s*"source"\s*:\s*"user"/.exec(content)?.[1];
+      const id = /"id"\s*:\s*"([^"]+)"\s*,\s*"source"\s*:\s*"user"/.exec(content)?.[1];
       data = { entries: id ? [{
         title: "Compare listener address families",
         body: "Check the observed listener family before changing the address.",

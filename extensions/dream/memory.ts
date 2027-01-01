@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, unlink } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { sessionDirForCwd } from "@oh-my-pi/pi-coding-agent/session/session-paths";
 import type { Entry, Kind, Snapshot, Stage } from "./contracts.ts";
 import { atomicWrite, syncDirectory, withLock } from "./disk.ts";
 
@@ -12,7 +14,55 @@ export interface ProjectMemory {
 export async function projectMemory(cwd: string, agentDir: string): Promise<ProjectMemory> {
   const root = await realpath(cwd);
   const id = createHash("sha256").update(root).digest("hex");
-  return { id, directory: join(agentDir, "dreams", "projects", id) };
+  const projects = join(agentDir, "dreams", "projects");
+  const name = basename(sessionDirForCwd(root, projects));
+  // Leave space for a collision suffix when a deeply nested cwd exceeds NAME_MAX.
+  const bucket = Buffer.byteLength(name) <= 240 ? name : Buffer.from(name).subarray(0, 240).toString().replace(/\uFFFD$/, "");
+  return { id, directory: join(projects, bucket) };
+}
+
+function projectOwner(directory: string): string | null {
+  const stat = lstatSync(directory, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isDirectory()) throw new Error(`Dream 项目目录无效：${directory}`);
+  const marker = join(directory, ".project-id");
+  if (!lstatSync(marker, { throwIfNoEntry: false })) return "";
+  const owner = readFileSync(marker, "utf8").trim();
+  if (!/^[a-f0-9]{64}$/.test(owner)) throw new Error(`Dream 项目标识无效：${directory}`);
+  return owner;
+}
+
+// Settings changes are synchronous. Claim the bucket before any capture or recall can run.
+export function openProjectMemory({ id, directory: base }: ProjectMemory): ProjectMemory {
+  const projects = dirname(base);
+  const legacy = join(projects, id);
+  mkdirSync(projects, { recursive: true });
+  for (let index = 1; ; index++) {
+    // OMP flattens both a/b and a-b to the same name. Never share their memory.
+    const directory = index === 1 ? base : `${base}-${index}`;
+    const owner = projectOwner(directory);
+    if (owner !== null && owner !== id) {
+      if (!owner) throw new Error(`Dream 项目目录归属不明：${directory}`);
+      continue;
+    }
+    const old = projectOwner(legacy);
+    if (owner === id) {
+      if (old !== null) throw new Error(`Dream 新旧项目目录同时存在，未合并：${directory}`);
+      return { id, directory };
+    }
+    if (old && old !== id) throw new Error(`Dream 旧项目目录归属不符：${legacy}`);
+    const source = old === null ? mkdtempSync(join(projects, ".init-")) : legacy;
+    try {
+      if (!old) writeFileSync(join(source, ".project-id"), `${id}\n`, { flag: "wx", mode: 0o600 });
+      renameSync(source, directory);
+      return { id, directory };
+    } catch (error) {
+      if (old === null) rmSync(source, { recursive: true, force: true });
+      if (projectOwner(directory) === null) throw error;
+      // Another OMP process claimed this name first. Resolve its owner again.
+      index--;
+    }
+  }
 }
 
 function absent(error: NodeJS.ErrnoException) {
