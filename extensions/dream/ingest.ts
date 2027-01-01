@@ -1,5 +1,4 @@
 import type { SessionEntry } from "@oh-my-pi/pi-coding-agent";
-import { redactMemorySecrets } from "@oh-my-pi/pi-coding-agent/memory-backend/redact";
 import { createHash, randomUUID } from "node:crypto";
 import { linkSync } from "node:fs";
 import { access, mkdir, open, readdir, readFile, unlink } from "node:fs/promises";
@@ -223,7 +222,13 @@ export function truncateToolText(text: string, limit: number): string {
   return `${start}\n\n...[truncated]...\n\n${end}`;
 }
 
-function observeResult(result: ToolResult, call: Call, body: string): { source: "tool" | "snapshot"; text: string } | undefined {
+function observeResult(result: ToolResult, call: Call, body: string, redactMemorySecrets: (text: string) => string): { source: "tool" | "snapshot"; text: string } | undefined {
+  function toolExcerpt(source: "tool" | "snapshot", label: string) {
+    if (SENSITIVE_CONTEXT.test(body) || NO_MEMORY.test(body) || body.includes("\0")) return;
+    const clean = redact(redactMemorySecrets(body)).replaceAll("[REDACTED]", REDACTED).trim();
+    if (!clean) return;
+    return { source, text: truncateToolText(`${label}: ${clean}`, MAX_TEXT) };
+  }
   const details = object(result.details);
   if (body.length > OMP_TOOL_RESULT_LIMIT || details?.backgroundJobs || !body.trim()) return;
   const name = result.toolName;
@@ -234,7 +239,7 @@ function observeResult(result: ToolResult, call: Call, body: string): { source: 
     if (!/\.(?:jsonc?|ya?ml|toml|ini|conf)$/i.test(path)) {
       // Don't turn source files or skill bodies into execution evidence.
       if (!/\.(?:log|txt|md)$/i.test(path)) return;
-      return toolExcerpt("snapshot", "Read", body);
+      return toolExcerpt("snapshot", "Read");
     }
     const fields = body.matchAll(/^\s*(?:\d+[:-]\S*?\||\d+[|:])?\s*["']?(version|(?:listen|server)[_-]?port|port|(?:listen|bind)[_-]?address|ipv6|address[_-]?family)["']?\s*[:=]\s*["']?(\d{1,5}(?:\.\d{1,5}){0,3}|::1|::|localhost|IPv[46]|true|false)["']?\s*[,;]?\s*$/gim);
     const observations = [...new Set(Array.from(fields, match => `${match[1]}=${match[2]}`))].slice(0, 8);
@@ -243,19 +248,12 @@ function observeResult(result: ToolResult, call: Call, body: string): { source: 
   if (name === "grep") {
     const path = typeof call.args.path === "string" ? call.args.path : "";
     if (result.isError || path.includes("://") || path.split(";").some(p => PRIVATE_PATH.test(p))) return;
-    return toolExcerpt("snapshot", "Grep", body);
+    return toolExcerpt("snapshot", "Grep");
   }
   if (name !== "bash" && name !== "eval" && name !== "test") return;
   const code = details?.exitCode;
   const state = Number.isSafeInteger(code) ? `exit code ${code}` : result.isError ? "error" : name === "bash" ? "exit code 0" : "result";
-  return toolExcerpt("tool", `Observed ${name} ${state}`, body);
-}
-
-function toolExcerpt(source: "tool" | "snapshot", label: string, body: string) {
-  if (SENSITIVE_CONTEXT.test(body) || NO_MEMORY.test(body) || body.includes("\0")) return;
-  const clean = redact(redactMemorySecrets(body)).replaceAll("[REDACTED]", REDACTED).trim();
-  if (!clean) return;
-  return { source, text: truncateToolText(`${label}: ${clean}`, MAX_TEXT) };
+  return toolExcerpt("tool", `Observed ${name} ${state}`);
 }
 
 function turnReceipt(directory: string, user: SessionEntry, assistant: SessionEntry): string {
@@ -342,6 +340,8 @@ export async function ingestTurn(directory: string, branch: readonly SessionEntr
     }
   }
 
+  // Workers share the text helpers, but only the host can resolve OMP modules.
+  const { redactMemorySecrets } = await import("@oh-my-pi/pi-coding-agent/memory-backend/redact");
   const taskId = `t-${eventKey(taskRoot(branch, start, boundary))}`;
   const turn: Turn = {
     id: `turn-${digest([opts.sessionId, user.id, user.timestamp, assistant.id, assistant.timestamp])}`,
@@ -419,7 +419,7 @@ export async function ingestTurn(directory: string, branch: readonly SessionEntr
       const read = skillRead(entry, result, call);
       if (read) skillReads.push(read);
     }
-    const observed = observeResult(result, call, body);
+    const observed = observeResult(result, call, body, redactMemorySecrets);
     if (result.toolName === "bash" && !result.isError && !details?.backgroundJobs && (details?.exitCode ?? 0) === 0 &&
       typeof call.args.command === "string" && TEST_COMMAND.test(call.args.command.trim())) {
       checks.add(digest(call.args.command.trim()));
@@ -431,8 +431,12 @@ export async function ingestTurn(directory: string, branch: readonly SessionEntr
   const comparable = measured && !turn.incomplete && contextualAnswer && models.size === 1 && checks.size && requests.length;
   if (measured || opts.delivery || (learn && (skillReads.length || opts.skillList?.length))) turn.meta = {
     ...(opts.delivery ? { delivery: opts.delivery } : {}),
-    ...(comparable ? { recallCost: { model: [...models][0], taskClass: digest(requests.map(item => item.text)),
-      acceptance: digest([...checks].sort()) } } : {}),
+    ...(comparable ? {
+      recallCost: {
+        model: [...models][0], taskClass: digest(requests.map(item => item.text)),
+        acceptance: digest([...checks].sort())
+      }
+    } : {}),
     ...(learn && skillReads.length ? { skillReads } : {}),
     ...(learn && opts.skillList?.length ? { skillList: opts.skillList } : {}),
     ...(measured ? { usage: { tokens } } : {}),

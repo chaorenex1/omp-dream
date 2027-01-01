@@ -14,7 +14,7 @@ type User = Extract<Message, { role: "user" }>;
 type Block = Answer["content"][number];
 const clock = Date.UTC(2026, 11, 20);
 let directory: string;
-const options = { sessionId: "session-a", learn: true, now: clock, check() {} };
+const options = { sessionId: "session-a", learn: true, now: clock, check() { } };
 const noUsage = { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 3, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
 
 beforeEach(async () => {
@@ -178,9 +178,11 @@ test("weekly recovers the actual delivery from the inbox before feedback flush a
       result(`r${i}`, `c${i}`, "test", "bash", "1 pass", { exitCode: 0 }),
       answer(`a${i}`, `r${i}`, "Done."),
     ];
-    await ingestTurn(directory, branch, { ...options, learn: false, now: clock + i, ...(i >= 2 ? {
-      delivery: { ids: ["project:listener"], context: { strategy: { hops: 1, version: "limited" }, hops: { "project:listener": 1 } } },
-    } : {}) });
+    await ingestTurn(directory, branch, {
+      ...options, learn: false, now: clock + i, ...(i >= 2 ? {
+        delivery: { ids: ["project:listener"], context: { strategy: { hops: 1, version: "limited" }, hops: { "project:listener": 1 } } },
+      } : {})
+    });
   }
   await runWeekly(directory, clock + WEEK, options.check);
   const weekly = await latestReport(directory, true);
@@ -191,8 +193,10 @@ test("weekly recovers the actual delivery from the inbox before feedback flush a
 
 test("ordinary task usage survives learning-off without capturing skill registration or inferred preferences as procedures", async () => {
   const start = [user("m", null, "Reply in English. Diagnose a timeout."), answer("ma", "m", "Checked.")];
-  const first = await ingestTurn(directory, start, { ...options, learn: false,
-    skillList: [{ name: "sample", pathKey: "key", descriptionSha256: "digest", inPrompt: true }] });
+  const first = await ingestTurn(directory, start, {
+    ...options, learn: false,
+    skillList: [{ name: "sample", pathKey: "key", descriptionSha256: "digest", inPrompt: true }]
+  });
   expect(first?.meta).toEqual({ usage: { tokens: 3 } });
   expect(first?.evidence.find(item => item.profileOnly)?.text).toBe("Reply in English.");
   const feedback = await ingestTurn(directory, [...start, user("f", "ma", "Dream 召回 project:fact 有帮助"), answer("fa", "f", "OK")], options);
@@ -253,7 +257,7 @@ test("matched tool results preserve actual output, not just recognized diagnosti
       call("echo", "bash", { command: "echo '0 fail'" }),
     ], "toolUse"),
     result("test", "c", "test", "bash", "2 fail\nListener closed", { exitCode: 1 }, true),
-    result("net", "test", "network", "bash", "ECONNREFUSED\nAuthorization: Bearer CALL_TOOL_PRIVATE", { exitCode: 7 }, true),
+    result("net", "test", "network", "bash", `ECONNREFUSED\nnpm_${"a".repeat(32)}\nAuthorization: Bearer CALL_TOOL_PRIVATE`, { exitCode: 7 }, true),
     result("timed", "net", "wait", "bash", "0 fail", { timedOut: true }, true),
     result("cfg", "timed", "read", "read", "1|port: 3333\n2|api_key: CALL_CONFIG_PRIVATE", { resolvedPath: "/tmp/config.yaml" }),
     result("sec", "cfg", "secret", "read", "port: 4444", { resolvedPath: "/tmp/.env" }),
@@ -264,7 +268,7 @@ test("matched tool results preserve actual output, not just recognized diagnosti
   const stored = await ingestTurn(directory, branch, options);
   expect(stored?.incomplete).toBe(true);
   expect(stored?.evidence.filter(e => e.source === "tool" || e.source === "snapshot").map(e => [e.eventId, e.text])).toEqual([
-    ["test", "Observed bash exit code 1: 2 fail\nListener closed"], ["net", "Observed bash exit code 7: ECONNREFUSED\nAuthorization: [redacted]"],
+    ["test", "Observed bash exit code 1: 2 fail\nListener closed"], ["net", "Observed bash exit code 7: ECONNREFUSED\n[redacted]\nAuthorization: [redacted]"],
     ["cfg", "Configuration snapshot: port=3333"], ["echo", "Observed bash exit code 0: 0 fail"],
   ]);
   expect(JSON.stringify(await readTurns(directory))).not.toContain("CALL_");

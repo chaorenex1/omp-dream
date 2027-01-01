@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { sessionDirForCwd } from "@oh-my-pi/pi-coding-agent/session/session-paths";
 import type { Entry, Kind, Snapshot, Stage } from "./contracts.ts";
 import { atomicWrite, syncDirectory, withLock } from "./disk.ts";
 
@@ -12,6 +11,8 @@ export interface ProjectMemory {
 }
 
 export async function projectMemory(cwd: string, agentDir: string): Promise<ProjectMemory> {
+  // Profile workers also load this file without the host's module resolver.
+  const { sessionDirForCwd } = await import("@oh-my-pi/pi-coding-agent/session/session-paths");
   const root = await realpath(cwd);
   const id = createHash("sha256").update(root).digest("hex");
   const projects = join(agentDir, "dreams", "projects");
@@ -134,11 +135,11 @@ function ids(value: unknown): value is string[] {
 function validateState(state: State, version: string): void {
   const versionId = (id: unknown) => typeof id === "string" && VERSION.test(id);
   if (!state || state.version !== version || (state.previous !== null && !versionId(state.previous)) ||
-      (state.rollbackFrom !== undefined && !versionId(state.rollbackFrom)) || !Number.isFinite(state.writtenAt) ||
-      (state.runId === null ? state.stage !== null : typeof state.runId !== "string" || !state.runId || !state.stage || !STAGES.includes(state.stage)) ||
-      !object(state.consumed) || Object.entries(state.consumed).some(([stage, values]) => !STAGES.includes(stage as Stage) || !ids(values)) ||
-      !ids(state.suppressed) || !object(state.revisions) || Object.values(state.revisions).some(value => typeof value !== "string") ||
-      !object(state.meta)) {
+    (state.rollbackFrom !== undefined && !versionId(state.rollbackFrom)) || !Number.isFinite(state.writtenAt) ||
+    (state.runId === null ? state.stage !== null : typeof state.runId !== "string" || !state.runId || !state.stage || !STAGES.includes(state.stage)) ||
+    !object(state.consumed) || Object.entries(state.consumed).some(([stage, values]) => !STAGES.includes(stage as Stage) || !ids(values)) ||
+    !ids(state.suppressed) || !object(state.revisions) || Object.values(state.revisions).some(value => typeof value !== "string") ||
+    !object(state.meta)) {
     throw new Error(`Invalid Dream snapshot state: ${version}`);
   }
 }
@@ -190,12 +191,12 @@ function validateEntries(entries: Entry[]): void {
   const targets = new Set<string>();
   for (const entry of entries) {
     if (typeof entry.id !== "string" || !entry.id || targets.has(entry.id) ||
-        !Object.hasOwn(FILES, entry.kind) || !Object.hasOwn(STATUSES, entry.status) ||
-        typeof entry.title !== "string" || typeof entry.body !== "string" || !ids(entry.evidence) ||
-        (entry.conditions !== undefined && typeof entry.conditions !== "string") ||
-        (entry.tags !== undefined && !ids(entry.tags)) ||
-        (entry.updatedAt !== undefined && !Number.isFinite(entry.updatedAt)) ||
-        (entry.meta !== undefined && !object(entry.meta))) {
+      !Object.hasOwn(FILES, entry.kind) || !Object.hasOwn(STATUSES, entry.status) ||
+      typeof entry.title !== "string" || typeof entry.body !== "string" || !ids(entry.evidence) ||
+      (entry.conditions !== undefined && typeof entry.conditions !== "string") ||
+      (entry.tags !== undefined && !ids(entry.tags)) ||
+      (entry.updatedAt !== undefined && !Number.isFinite(entry.updatedAt)) ||
+      (entry.meta !== undefined && !object(entry.meta))) {
       throw new Error("Invalid or duplicate Dream entry");
     }
     targets.add(entry.id);
