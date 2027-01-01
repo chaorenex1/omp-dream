@@ -6,22 +6,31 @@ OMP Dream Memory 是一个用 Bun 和 TypeScript 编写的 [Oh My Pi](https://gi
 
 ## 快速开始
 
-项目使用 [Bun](https://bun.sh/) 1.4.4，锁定的 OMP 版本为 19.8.14。先在 OMP 中完成模型登录，确保当前配置档的 `@memory` 角色可用。
+先在 OMP 中完成模型登录，确保当前配置档的 `@memory` 角色可用。以下安装和更新命令在终端中执行。
 
-在本仓库根目录安装依赖，并用项目自带的 OMP 加载扩展：
+### 从 GitHub 安装
 
-```sh
-bun install --frozen-lockfile
-bun run omp -e ./extensions/dream/index.ts
-```
-
-要在其他项目中使用，请从目标项目目录启动已安装的 OMP，并把下面的路径替换为本仓库的绝对路径：
+首次安装只需一条命令，无需克隆仓库或创建本地链接：
 
 ```sh
-omp -e "/path/to/omp-dream/extensions/dream/index.ts"
+omp plugin install github:chaorenex1/omp-dream
 ```
 
-在 OMP 的持久主会话中输入 `/dream status`。看到“Dream 已启用”和项目标识，即表示扩展已绑定当前项目。不要用 `--no-session` 启动需要记忆的主会话。
+**从本地链接切换到 GitHub**：如果之前用 `omp plugin link` 或本地目录安装过 Dream，先关闭使用 Dream 的会话，执行 `omp plugin uninstall omp-dream` 移除旧链接，再运行上面的安装命令。
+
+### 更新插件
+
+从 GitHub 安装后，关闭使用 Dream 的会话，执行以下命令获取仓库默认分支的最新提交。即使插件版本号没变，也可以更新代码。
+
+```sh
+omp plugin upgrade omp-dream
+```
+
+`omp update` 更新的是 OMP 本体，`/dream reinstall` 重装的是技能学习所需的 Python 依赖，两者都不会更新 Dream 插件。
+
+### 验证安装或更新
+
+在目标项目目录重新启动 `omp`，无需指定 `-e`。在持久主会话中输入 `/dream status`，看到“Dream 已启用”和项目标识，即表示扩展已绑定当前项目。不要用 `--no-session` 启动需要记忆的主会话。
 
 完成一次有明确结果的开发任务后，可以依次执行：
 
@@ -98,6 +107,19 @@ OMP 退出后没有常驻调度进程。需要立即整理项目记忆时可手�
 每批浅睡最多处理 20 轮。画像、浅睡、深睡阶段分别最多启动 1、1、2 次模型推理，单次超时为 120 秒。技能搜索和评估另计；这些上限不是提供商的计费上限。推理失败时，未提交的阶段保留待办。
 
 ## 开发与测试
+
+项目使用 [Bun](https://bun.sh/) 1.4.4，开发依赖锁定 OMP 19.8.14。若要调试本地源码，在仓库根目录安装依赖，并用项目自带的 OMP 加载扩展：
+
+```sh
+bun install --frozen-lockfile
+bun run omp -e ./extensions/dream/index.ts
+```
+
+要在其他项目中调试，从目标项目目录启动已安装的 OMP，并将下面的路径替换为本仓库的绝对路径：
+
+```sh
+omp -e "/path/to/omp-dream/extensions/dream/index.ts"
+```
 
 在仓库根目录运行类型检查和单元测试：
 
